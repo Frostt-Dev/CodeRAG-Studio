@@ -9,7 +9,7 @@
 [![NVIDIA Nemotron 3 Ultra](https://img.shields.io/badge/NVIDIA-Nemotron_3_Ultra_550B-76B900?logo=nvidia&logoColor=white)](https://openrouter.ai/)
 [![Docker](https://img.shields.io/badge/Docker-Postgres_16-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 
-A production-grade Retrieval-Augmented Generation (RAG) platform purpose-built for source code repositories and technical documentation. Powered by **NVIDIA Nemotron 3 Ultra 550B**, **PostgreSQL (`pgvector`) with HNSW indexing**, **Hybrid Dense & BM25 Search with Reciprocal Rank Fusion (RRF)**, **Zero-Disk In-Memory GitHub Streaming**, and a responsive **React 18 + TypeScript dual-resizable workbench**.
+A production-grade Retrieval-Augmented Generation (RAG) platform purpose-built for source code repositories and technical documentation. Powered by **NVIDIA Nemotron 3 Ultra 550B**, **PostgreSQL (`pgvector` HNSW + GIN Full-Text Search)**, **Hybrid Dense & BM25 Search with Reciprocal Rank Fusion (RRF)**, **Zero-Disk In-Memory GitHub Zipball Ingestion**, and a responsive **React 18 + TypeScript dual-resizable workbench**.
 
 ---
 
@@ -20,23 +20,23 @@ A production-grade Retrieval-Augmented Generation (RAG) platform purpose-built f
                     │      GitHub Repo URL  /  Local Directory     │
                     └──────────────────────┬───────────────────────┘
                                            │
-                       In-Memory HTTP Zipball Streaming
-                         (io.BytesIO — Zero Disk I/O)
+                      In-Memory Zipball Download (Bounded RAM)
+                         (io.BytesIO — Zero Disk Writes)
                                            │
-                              Gitignore-Aware Filter
+                               Ignore-Aware File Filter
                                            │
-                             Language-Aware AST Chunker
-                         (Functions, Classes, Scopes, Docs)
+                       Python AST + Markdown Heading Chunker
+                      (50-Line Sliding-Window Fallback for Other Languages)
                                            │
                              SHA-256 Incremental Hasher
                                            │
                      ┌─────────────────────┴─────────────────────┐
                      ▼                                           ▼
-             Dense Embeddings                            Lexical BM25
-      (OpenRouter 1536-dim Small)                         (Token FTS)
+             Dense Embeddings                        Lexical GIN FTS + BM25
+      (OpenRouter 1536-dim Small)                  (PostgreSQL GIN + Code Tokenizer)
                      │                                           │
                      ▼                                           ▼
-       PostgreSQL (pgvector HNSW)                     In-Memory / Inverted Index
+       PostgreSQL (pgvector HNSW)               PostgreSQL FTS + BM25 Reranker
                      │                                           │
                      └─────────────────────┬─────────────────────┘
                                            │
@@ -57,27 +57,26 @@ A production-grade Retrieval-Augmented Generation (RAG) platform purpose-built f
 
 ## 🚀 Key Features
 
-### 1. Zero-Disk In-Memory GitHub Streaming
-- Ingests public and authenticated GitHub repositories directly into RAM using HTTP zipball streaming (`io.BytesIO` + `zipfile`).
-- Eliminates filesystem disk writes, temporary folders, and `git clone` overhead, making it safe and compliant for cloud containers and serverless runtimes.
+### 1. Zero-Disk In-Memory GitHub Zipball Ingestion
+- Downloads public and authenticated GitHub repository zipballs directly into bounded RAM (`io.BytesIO` + `zipfile`, default 50 MB safety limit) with zero disk writes.
+- Eliminates temporary folders and `git clone` overhead, making it safe for cloud containers and serverless runtimes.
 
-### 2. Language-Aware AST Chunking & Incremental Hashing
-- Splits source code along syntax-aware boundaries (classes, functions, interface definitions) rather than blind character counters.
-- Computes SHA-256 content hashes per file. When re-indexing, unchanged files are automatically skipped, cutting embedding costs and latency by over 70%.
+### 2. Language-Aware Chunking & Incremental Hashing
+- Uses Python's `ast` module for `.py` files (capturing functions, decorators, classes, methods, and module-level blocks), splits Markdown by headings, and uses a 50-line sliding-window fallback (10-line overlap) for other languages (JS, TS, Go, Rust, Java, etc.).
+- Computes SHA-256 content hashes per file so unchanged files are skipped and deleted files are pruned cleanly on re-indexing.
 
-### 3. Hybrid Search: Dense Vector + BM25 with Reciprocal Rank Fusion (RRF)
+### 3. Hybrid Search: Dense Vector (HNSW) + GIN FTS / BM25 with RRF
 - Code contains both **abstract intent** (*"how is database session managed?"*) and **exact syntax** (`def get_db():`).
-- Combines 1536-dimensional dense embeddings with sparse BM25 token matching using **Reciprocal Rank Fusion ($k=60$)**:
+- Combines 1536-dimensional dense embeddings indexed with **pgvector HNSW** (`vector_cosine_ops`, `m=16`, `ef_construction=64`) with **PostgreSQL GIN Full-Text Search** (`to_tsvector('simple', ...)` across the full repository) and code-aware **BM25** reranking via **Reciprocal Rank Fusion ($k=60$)**:
   $$RRF\_Score(d) = \sum_{m \in \{Dense, BM25\}} \frac{1}{60 + rank_m(d)}$$
   Ensures exact function names, class definitions, and error codes never get lost in semantic space.
 
-### 4. Global High-Throughput Batch Embedding
-- Crawls codebases and unifies chunks into parallelized batches of 50 via OpenRouter embeddings with automatic exponential backoff retry.
-- Indexes 100+ files and 600+ chunks in ~20 seconds.
+### 4. High-Throughput Batch Embedding with Exponential Backoff
+- Crawls codebases and batches chunks in groups of 50 via OpenRouter embeddings with exponential backoff retry (`2^attempt` seconds) on transient failures.
 
 ### 5. Multi-Query Expansion with NVIDIA Nemotron 3 Ultra 550B
-- Expands user queries into domain-specific code variations to catch alternative variable and method naming conventions before retrieval.
-- Streams real-time tokens over FastAPI Server-Sent Events (SSE) alongside precise line-number citations (`file_path:L#–L#`).
+- Expands user queries into domain-specific code variations to catch alternative variable and method naming conventions before batch-embedding and retrieval.
+- Streams real-time tokens over FastAPI Server-Sent Events (SSE) alongside precise line-number citations (`file_path:L#–L#`) and optional multi-turn conversation history.
 
 ### 6. Interactive Dual-Panel Workbench (React 18 + TypeScript)
 - **Resizable & Collapsible File Explorer**: Draggable border (200px–620px), search filter (`⌘K`), and `Ctrl+B` toggle.
@@ -113,7 +112,7 @@ DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/coderag
 # LLM & Embedding Provider
 LLM_PROVIDER=openrouter
 OPENROUTER_API_KEY=your_openrouter_api_key_here
-OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b
+OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
 OPENROUTER_EMBEDDING_MODEL=text-embedding-3-small
 
 # Vector Dimensions & Retrieval Tuning
@@ -187,17 +186,17 @@ Production Rag/
 │   │   ├── core/
 │   │   │   └── config.py            # Pydantic v2 application settings
 │   │   ├── db/
-│   │   │   ├── database.py          # SQLAlchemy async engine & pgvector init
+│   │   │   ├── database.py          # SQLAlchemy async engine, pgvector HNSW & GIN FTS init
 │   │   │   └── models.py            # Repository & CodeChunk ORM tables (1536-dim)
 │   │   ├── services/
-│   │   │   ├── chunker.py           # Language-aware AST code chunker
-│   │   │   ├── embedder.py          # OpenRouter 1536-dim batched embedder
-│   │   │   ├── github_ingest.py     # In-memory zero-disk zipball streaming
-│   │   │   ├── ingest.py            # Local directory crawler & indexer
+│   │   │   ├── chunker.py           # Python AST, Markdown & sliding-window chunker
+│   │   │   ├── embedder.py          # OpenRouter batched embedder with exponential backoff
+│   │   │   ├── github_ingest.py     # In-memory zero-disk zipball download & indexer
+│   │   │   ├── ingest.py            # Local directory crawler & shared indexer
 │   │   │   ├── llm.py               # NVIDIA Nemotron 3 Ultra 550B streaming
 │   │   │   ├── query_expander.py    # Multi-query variation generator
-│   │   │   └── retriever.py         # Dense + BM25 Hybrid Search with RRF
-│   │   └── main.py                  # FastAPI entrypoint & frontend static mount
+│   │   │   └── retriever.py         # pgvector HNSW + GIN FTS / BM25 Hybrid Search with RRF
+│   │   └── main.py                  # FastAPI entrypoint & Vite dist mount
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { ChatStudio } from './components/ChatStudio';
@@ -36,14 +36,12 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   // Drawer / Split View State
   const [isSplitView, setIsSplitView] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [activeChunk, setActiveChunk] = useState<Partial<CodeChunk> | null>(null);
-
-  // Modal State
-  const [isIngestOpen, setIsIngestOpen] = useState(false);
 
   // Toggle Sidebar Collapse
   const handleToggleSidebar = useCallback(() => {
@@ -66,16 +64,22 @@ export function App() {
     localStorage.setItem('coderag_inspector_width', String(newWidth));
   }, []);
 
-  // Select Active Repository (dynamically adapts file list, suggestions, and chunk counts)
+  // Modal State
+  const [isIngestOpen, setIsIngestOpen] = useState(false);
+
+  // Select Active Repository (aborts any in-flight stream cleanly)
   const handleSelectRepo = async (repoId: number) => {
     const target = repositories.find((r) => r.id === repoId);
     if (!target) return;
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setIsLoading(false);
     setActiveRepoId(target.id);
     setRepoName(target.name);
     setTotalChunks(target.chunk_count);
     const fList = await fetchRepoFiles(target.id).catch(() => []);
     setFiles(fList);
-    setMessages([]); // Reset thread so the new repository's tailored explorations display
+    setMessages([]);
   };
 
   // Initial Data Fetch
@@ -91,11 +95,11 @@ export function App() {
 
       if (repos && repos.length > 0) {
         setRepositories(repos);
-        const r = repos[0];
-        setRepoName(r.name);
-        setActiveRepoId(r.id);
-        setTotalChunks(r.chunk_count);
-        const fList = await fetchRepoFiles(r.id).catch(() => []);
+        const current = repos.find((r) => r.id === activeRepoId) || repos[0];
+        setRepoName(current.name);
+        setActiveRepoId(current.id);
+        setTotalChunks(current.chunk_count);
+        const fList = await fetchRepoFiles(current.id).catch(() => []);
         setFiles(fList);
       }
     } catch (e) {
@@ -105,16 +109,29 @@ export function App() {
 
   useEffect(() => {
     loadSystemData();
+    return () => {
+      streamAbortRef.current?.abort();
+    };
   }, []);
 
-  // Keyboard shortcuts: ⌘K to search, Ctrl+B / ⌘B to toggle sidebar
+  // Keyboard shortcuts: ⌘K/Ctrl+K to search files, Ctrl+B / ⌘B to toggle sidebar
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        const input = document.querySelector('input[placeholder*="Filter indexed files"]') as HTMLInputElement;
-        input?.focus();
-        input?.select();
+        if (isSidebarCollapsed) {
+          setIsSidebarCollapsed(false);
+          localStorage.setItem('coderag_sidebar_collapsed', 'false');
+          setTimeout(() => {
+            const input = document.querySelector('input[placeholder*="Filter indexed files"]') as HTMLInputElement;
+            input?.focus();
+            input?.select();
+          }, 50);
+        } else {
+          const input = document.querySelector('input[placeholder*="Filter indexed files"]') as HTMLInputElement;
+          input?.focus();
+          input?.select();
+        }
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -123,13 +140,25 @@ export function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleToggleSidebar]);
+  }, [handleToggleSidebar, isSidebarCollapsed]);
 
-  // Query Execution with Multi-Query Expansion & SSE Streaming
+  // Query Execution with Multi-Query Expansion, Conversation History & SSE Streaming
   const handleQuerySubmit = (userText: string) => {
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     setQuery('');
+    const history = messages
+      .filter((m) => m.text.trim().length > 0)
+      .slice(-6)
+      .map((m) => ({
+        role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
+        content: m.text,
+      }));
+
     const userMsgId = `user-${Date.now()}`;
-    const assistantMsgId = `ai-${Date.now()}`;
+    const assistantMsgId = `ai-${Date.now() + 1}`;
 
     setMessages((prev) => [
       ...prev,
@@ -142,6 +171,8 @@ export function App() {
     streamChatQuery({
       query: userText,
       repoId: activeRepoId,
+      history,
+      signal: controller.signal,
       onRetrieval: (event) => {
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, retrievalEvent: event } : m))
@@ -153,9 +184,15 @@ export function App() {
         );
       },
       onDone: () => {
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+        }
         setIsLoading(false);
       },
       onError: (err) => {
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+        }
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
@@ -168,9 +205,26 @@ export function App() {
     });
   };
 
-  // Open Citation in Source Drawer
-  const handleOpenCitation = (chunk: Partial<CodeChunk>) => {
-    setActiveChunk(chunk);
+  // Resolve inline citation metadata & snippet from retrieved chunks when available
+  const handleOpenCitation = (chunk: Partial<CodeChunk>, retrievedChunks?: CodeChunk[]) => {
+    let resolved = chunk;
+    if (!chunk.content && retrievedChunks && chunk.file_path) {
+      const targetPath = chunk.file_path.replace(/\\/g, '/');
+      const match = retrievedChunks.find((rc) => {
+        const rcPath = rc.file_path.replace(/\\/g, '/');
+        const pathMatches =
+          rcPath === targetPath ||
+          rcPath.endsWith(`/${targetPath}`) ||
+          targetPath.endsWith(`/${rcPath}`);
+        if (!pathMatches) return false;
+        if (chunk.start_line === undefined || chunk.end_line === undefined) return true;
+        return rc.start_line <= chunk.end_line && rc.end_line >= chunk.start_line;
+      });
+      if (match) {
+        resolved = match;
+      }
+    }
+    setActiveChunk(resolved);
     setIsDrawerOpen(true);
   };
 
@@ -186,8 +240,11 @@ export function App() {
         stats={stats}
         isSplitView={isSplitView}
         onToggleSplit={() => {
-          setIsSplitView((prev) => !prev);
-          if (!isSplitView) setIsDrawerOpen(true);
+          setIsSplitView((prev) => {
+            const next = !prev;
+            setIsDrawerOpen(next);
+            return next;
+          });
         }}
         onOpenIngest={() => setIsIngestOpen(true)}
         isSidebarCollapsed={isSidebarCollapsed}

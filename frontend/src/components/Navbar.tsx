@@ -62,7 +62,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className="font-semibold text-[15px] tracking-tight text-stone-900">CodeRAG</span>
               <span className="text-amber-600 font-medium text-[15px]">Studio</span>
               <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200/80 font-semibold">
-                v2.5-pro
+                v2.5.0
               </span>
             </div>
           </div>
@@ -130,7 +130,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           <span className="font-mono text-[11px] text-emerald-950 font-medium">PostgreSQL + pgvector</span>
           <span className="text-emerald-300">|</span>
           <span className="font-mono text-[11px] font-bold text-emerald-700">
-            {health?.database === 'healthy' ? '12ms' : 'Degraded'}
+            {health?.database === 'healthy'
+              ? health.db_latency_ms != null
+                ? `${health.db_latency_ms}ms`
+                : 'Healthy'
+              : 'Degraded'}
           </span>
         </div>
 
@@ -138,9 +142,9 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center space-x-2 px-3.5 py-1 rounded-full bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-200/80 shadow-warm-sm">
           <Sparkles className="w-3.5 h-3.5 text-amber-600" />
           <span className="font-mono text-[11px] text-stone-900 font-medium">
-            {stats?.chat_model || "Nemotron 3 Ultra 550B"}
+            {stats?.chat_model || "NVIDIA Nemotron 3 Ultra 550B"}
           </span>
-          <span className="font-mono text-[10px] text-amber-800 px-1.5 py-0.2 bg-white/90 rounded-full border border-amber-200 font-semibold">
+          <span className="font-mono text-[10px] text-amber-800 px-1.5 py-0.5 bg-white/90 rounded-full border border-amber-200 font-semibold">
             Multi-Query RRF
           </span>
         </div>

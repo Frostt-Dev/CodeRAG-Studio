@@ -46,25 +46,57 @@ export async function ingestGithubRepo(repoUrl: string, branch?: string, token?:
   return data;
 }
 
+export interface ChatHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface StreamChatOptions {
   query: string;
   repoId: number | null;
+  history?: ChatHistoryItem[];
+  signal?: AbortSignal;
   onRetrieval?: (event: { count: number; retrieval_latency_ms: number; expanded_queries?: string[]; chunks: CodeChunk[] }) => void;
   onToken?: (token: string) => void;
   onDone?: () => void;
   onError?: (err: Error) => void;
 }
 
-export async function streamChatQuery({ query, repoId, onRetrieval, onToken, onDone, onError }: StreamChatOptions) {
+export async function streamChatQuery({
+  query,
+  repoId,
+  history,
+  signal,
+  onRetrieval,
+  onToken,
+  onDone,
+  onError,
+}: StreamChatOptions) {
+  let completed = false;
+  const finish = () => {
+    if (!completed) {
+      completed = true;
+      onDone?.();
+    }
+  };
+
   try {
     const response = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, repo_id: repoId, top_k: 5 })
+      body: JSON.stringify({ query, repo_id: repoId, top_k: 5, history }),
+      signal,
     });
 
     if (!response.ok) {
-      throw new Error(`Streaming failed: ${response.statusText}`);
+      let detail = response.statusText;
+      try {
+        const errBody = await response.json();
+        if (errBody?.detail) detail = errBody.detail;
+      } catch {
+        // ignore JSON parse failure
+      }
+      throw new Error(`Streaming failed: ${detail}`);
     }
 
     const reader = response.body?.getReader();
@@ -73,34 +105,57 @@ export async function streamChatQuery({ query, repoId, onRetrieval, onToken, onD
     const decoder = new TextDecoder();
     let buffer = '';
 
+    const processEventBlock = (block: string) => {
+      const dataLines = block
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart());
+
+      if (dataLines.length === 0) return;
+      const jsonStr = dataLines.join('\n').trim();
+      if (!jsonStr) return;
+
+      try {
+        const event = JSON.parse(jsonStr);
+        if (event.type === 'retrieval' && onRetrieval) {
+          onRetrieval(event);
+        } else if (event.type === 'token' && onToken) {
+          onToken(event.content);
+        } else if (event.type === 'error') {
+          completed = true;
+          onError?.(new Error(event.content || 'Generation failed'));
+        } else if (event.type === 'done') {
+          finish();
+        }
+      } catch (e) {
+        console.error('SSE JSON parse error:', e);
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n\n');
-      buffer = lines.pop() || '';
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
 
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const jsonStr = line.replace('data: ', '').trim();
-          if (!jsonStr) continue;
-          try {
-            const event = JSON.parse(jsonStr);
-            if (event.type === 'retrieval' && onRetrieval) {
-              onRetrieval(event);
-            } else if (event.type === 'token' && onToken) {
-              onToken(event.content);
-            } else if (event.type === 'done' && onDone) {
-              onDone();
-            }
-          } catch (e) {
-            console.error('SSE JSON parse error:', e);
-          }
-        }
+      for (const block of blocks) {
+        processEventBlock(block);
       }
     }
+
+    if (buffer.trim()) {
+      processEventBlock(buffer);
+    }
+
+    finish();
   } catch (err: any) {
-    if (onError) onError(err);
+    if (err?.name === 'AbortError') {
+      finish();
+      return;
+    }
+    completed = true;
+    if (onError) onError(err instanceof Error ? err : new Error(String(err)));
   }
 }

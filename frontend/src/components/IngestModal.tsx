@@ -34,7 +34,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({ isOpen, onClose, onSuc
           setIsLoading(false);
           return;
         }
-        setStatusMsg('Streaming GitHub zipball directly into memory (zero disk writes)...');
+        setStatusMsg('Downloading GitHub zipball into memory (zero disk writes)...');
         const res = await ingestGithubRepo(githubUrl.trim(), githubBranch.trim() || undefined, githubToken.trim() || undefined);
         setStatusMsg(`Ingestion complete! ${res.data.new_chunks} chunks indexed across ${res.data.indexed_files} files in ${res.data.duration_seconds}s.`);
       } else {
@@ -43,7 +43,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({ isOpen, onClose, onSuc
           setIsLoading(false);
           return;
         }
-        setStatusMsg('Scanning directory and building language AST chunks...');
+        setStatusMsg('Scanning directory and building Python AST / sliding-window chunks...');
         const res = await ingestLocalRepo(localPath.trim(), localName.trim());
         setStatusMsg(`Ingestion complete! ${res.data.new_chunks} chunks indexed across ${res.data.indexed_files} files in ${res.data.duration_seconds}s.`);
       }
@@ -73,7 +73,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({ isOpen, onClose, onSuc
             </div>
             <div>
               <h3 className="text-[14.5px] font-semibold text-stone-900">Ingest Code Repository</h3>
-              <p className="text-[11px] text-stone-500">AST chunking & PostgreSQL pgvector embedding</p>
+              <p className="text-[11px] text-stone-500">Python AST / window chunking & pgvector HNSW</p>
             </div>
           </div>
           <button
@@ -123,7 +123,7 @@ export const IngestModal: React.FC<IngestModalProps> = ({ isOpen, onClose, onSuc
                 />
                 <p className="text-[10.5px] text-amber-700 mt-1.5 font-mono flex items-center gap-1">
                   <Zap className="w-3 h-3 text-amber-600" />
-                  Streams zipball directly into memory with zero disk writes.
+                  Downloads zipball into bounded RAM with zero disk writes.
                 </p>
               </div>
 

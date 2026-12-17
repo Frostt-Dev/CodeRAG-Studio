@@ -1,6 +1,6 @@
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.db.database import get_db
@@ -10,14 +10,17 @@ from app.core.config import settings
 
 router = APIRouter(prefix="/api", tags=["ingest"])
 
+
 class IngestRequest(BaseModel):
     repo_path: str
     repo_name: Optional[str] = None
+
 
 class GitHubIngestRequest(BaseModel):
     repo_url: str
     branch: Optional[str] = None
     token: Optional[str] = None
+
 
 @router.post("/ingest")
 async def ingest_repo(req: IngestRequest, db: AsyncSession = Depends(get_db)):
@@ -28,8 +31,11 @@ async def ingest_repo(req: IngestRequest, db: AsyncSession = Depends(get_db)):
             repo_name=req.repo_name
         )
         return {"status": "success", "data": result}
-    except Exception as e:
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("/ingest/github")
 async def ingest_github(req: GitHubIngestRequest, db: AsyncSession = Depends(get_db)):
@@ -42,8 +48,11 @@ async def ingest_github(req: GitHubIngestRequest, db: AsyncSession = Depends(get
             token=req.token
         )
         return {"status": "success", "data": result}
-    except Exception as e:
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.get("/repositories")
 async def list_repositories(db: AsyncSession = Depends(get_db)):
@@ -61,9 +70,9 @@ async def list_repositories(db: AsyncSession = Depends(get_db)):
         for r in repos
     ]
 
+
 @router.get("/repository/{repo_id}/files")
 async def get_repository_files(repo_id: int, db: AsyncSession = Depends(get_db)):
-    # Group chunks by file_path
     res = await db.execute(
         select(
             CodeChunk.file_path,
@@ -87,6 +96,7 @@ async def get_repository_files(repo_id: int, db: AsyncSession = Depends(get_db))
         for f in files
     ]
 
+
 @router.get("/chunk/{chunk_id}")
 async def get_chunk_details(chunk_id: int, db: AsyncSession = Depends(get_db)):
     chunk = (await db.execute(select(CodeChunk).where(CodeChunk.id == chunk_id))).scalar_one_or_none()
@@ -108,6 +118,7 @@ async def get_chunk_details(chunk_id: int, db: AsyncSession = Depends(get_db)):
         "created_at": chunk.created_at.isoformat() if chunk.created_at else None
     }
 
+
 @router.get("/stats")
 async def get_system_stats(db: AsyncSession = Depends(get_db)):
     total_repos = (await db.execute(select(func.count(Repository.id)))).scalar_one()
@@ -116,9 +127,12 @@ async def get_system_stats(db: AsyncSession = Depends(get_db)):
     return {
         "total_repositories": total_repos,
         "total_chunks": total_chunks,
-        "provider": "openrouter",
-        "chat_model": "Nemotron 3 Ultra 550B",
+        "provider": settings.LLM_PROVIDER,
+        "chat_model": settings.OPENROUTER_MODEL,
         "embedding_model": settings.OPENROUTER_EMBEDDING_MODEL,
         "embedding_dimension": settings.embedding_dimension,
+        "vector_extension": "pgvector (HNSW)",
+        "vector_dimensions": settings.embedding_dimension,
+        "hybrid_search": "pgvector HNSW + GIN FTS / BM25 RRF",
         "database": "PostgreSQL + pgvector"
     }

@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { X, Pin, Check, Copy, Code2, PanelRightClose } from 'lucide-react';
+import React, { useState } from 'react';
+import { Pin, Check, Copy, Code2, PanelRightClose } from 'lucide-react';
 import { CodeChunk } from '../types';
 
 interface SourceDrawerProps {
@@ -40,7 +40,6 @@ export const SourceDrawer: React.FC<SourceDrawerProps> = ({
     document.body.style.userSelect = 'none';
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
-      // Drawer is anchored to the right side of the screen
       const calculatedWidth = window.innerWidth - moveEvent.clientX;
       const maxAllowed = Math.min(920, window.innerWidth - 280);
       const newWidth = Math.min(Math.max(calculatedWidth, 300), maxAllowed);
@@ -121,7 +120,7 @@ export const SourceDrawer: React.FC<SourceDrawerProps> = ({
               </div>
               <div className="flex items-center space-x-2 pt-0.5">
                 <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
-                  Lines {chunk.start_line ?? 1} – {chunk.end_line ?? 20}
+                  Lines {chunk.start_line ?? '—'} – {chunk.end_line ?? '—'}
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-md bg-orange-50 text-orange-800 border border-orange-200 font-semibold">
                   {chunk.symbol_name || chunk.symbol_type || 'code_block'}
@@ -136,15 +135,21 @@ export const SourceDrawer: React.FC<SourceDrawerProps> = ({
                   Hybrid Match Score
                 </span>
                 <span className="font-bold text-[12px] text-emerald-700">
-                  {chunk.match_percent || 95}% Match
+                  {chunk.match_percent !== undefined ? `${chunk.match_percent}% Match` : 'N/A'}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-[11px] text-emerald-900 pt-1.5 border-t border-emerald-200/70 font-medium">
                 <div>
-                  Dense Rank: <span className="font-bold text-stone-900">#{chunk.dense_rank || 1}</span>
+                  Dense Rank:{' '}
+                  <span className="font-bold text-stone-900">
+                    {chunk.dense_rank !== undefined && chunk.dense_rank !== null ? `#${chunk.dense_rank}` : 'N/A'}
+                  </span>
                 </div>
                 <div>
-                  BM25 Rank: <span className="font-bold text-stone-900">#{chunk.bm25_rank || 1}</span>
+                  BM25 Rank:{' '}
+                  <span className="font-bold text-stone-900">
+                    {chunk.bm25_rank !== undefined && chunk.bm25_rank !== null ? `#${chunk.bm25_rank}` : 'N/A'}
+                  </span>
                 </div>
               </div>
             </div>
@@ -152,10 +157,11 @@ export const SourceDrawer: React.FC<SourceDrawerProps> = ({
             {/* Code Viewer in Warm Obsidian Container */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11.5px] text-stone-500 font-medium">
-                <span>AST Code Snippet</span>
+                <span>Code Snippet</span>
                 <button
                   onClick={handleCopy}
-                  className="flex items-center space-x-1 hover:text-amber-700 transition-colors"
+                  disabled={!chunk.content}
+                  className="flex items-center space-x-1 hover:text-amber-700 transition-colors disabled:opacity-40"
                 >
                   {copied ? (
                     <>
@@ -172,7 +178,8 @@ export const SourceDrawer: React.FC<SourceDrawerProps> = ({
               </div>
               <pre className="bg-[#1c1917] p-3.5 rounded-2xl border border-stone-800 text-[11.5px] text-stone-200 overflow-x-auto leading-relaxed select-text shadow-sm max-h-[460px]">
                 <code>
-                  {chunk.content || `// Referenced File: ${chunk.file_path}\n// Lines: ${chunk.start_line}-${chunk.end_line}\n// Click 'Ingest Repository' to sync new files.`}
+                  {chunk.content ||
+                    `// Referenced File: ${chunk.file_path}\n// Lines: ${chunk.start_line ?? '?'}-${chunk.end_line ?? '?'}\n// Exact snippet content was not attached to this citation. Select a source pill above the answer to inspect retrieved chunks.`}
                 </code>
               </pre>
             </div>

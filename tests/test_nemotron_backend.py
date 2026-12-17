@@ -1,6 +1,7 @@
-import sys
-import os
 import asyncio
+import os
+import sys
+import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend")))
 
@@ -8,13 +9,12 @@ from app.services.query_expander import query_expander
 from app.services.llm import llm_service
 from app.services.retriever import RetrievedChunk
 
+
+@pytest.mark.skipif(not os.getenv("RUN_LIVE_TESTS"), reason="Requires RUN_LIVE_TESTS=1 and OpenRouter API key")
 async def test_nemotron_backend():
-    print("1. Testing QueryExpander with Nemotron Ultra...")
     queries = await query_expander.expand_query("Explain CodeChunker AST splitting in detail")
-    print("Expanded queries:", queries)
     assert len(queries) >= 1, "Query expansion failed"
 
-    print("\n2. Testing LLMService Streaming with Nemotron Ultra...")
     mock_chunk = RetrievedChunk(
         id=1,
         file_path="backend/app/services/chunker.py",
@@ -32,9 +32,8 @@ async def test_nemotron_backend():
     full_output = ""
     async for token in llm_service.generate_stream("How does CodeChunker parse code?", [mock_chunk]):
         full_output += token
-    
-    print("\nLLM Stream Output:\n", full_output[:350], "...")
-    print("\nSUCCESS: Nemotron Ultra is 100% operational in backend services!")
+    assert len(full_output) > 0
+
 
 if __name__ == "__main__":
     asyncio.run(test_nemotron_backend())

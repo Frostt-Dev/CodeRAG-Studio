@@ -3,12 +3,32 @@ from typing import List
 import httpx
 from app.core.config import settings
 
+RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+
 class EmbedderService:
-    def __init__(self):
-        self.dimension = settings.embedding_dimension
-        self.model_name = settings.OPENROUTER_EMBEDDING_MODEL
-        self.api_key = settings.OPENROUTER_API_KEY
-        self.base_url = settings.OPENROUTER_BASE_URL
+    def __init__(self, max_attempts: int = 4, base_backoff_seconds: float = 1.0):
+        self.max_attempts = max_attempts
+        self.base_backoff_seconds = base_backoff_seconds
+
+    @property
+    def dimension(self) -> int:
+        return settings.embedding_dimension
+
+    @property
+    def model_name(self) -> str:
+        return settings.OPENROUTER_EMBEDDING_MODEL
+
+    @property
+    def api_key(self) -> str:
+        key = (settings.OPENROUTER_API_KEY or "").strip()
+        if not key or key == "your_openrouter_api_key_here":
+            raise RuntimeError("OPENROUTER_API_KEY is not configured.")
+        return key
+
+    @property
+    def base_url(self) -> str:
+        return settings.OPENROUTER_BASE_URL
 
     async def get_embedding(self, text: str) -> List[float]:
         results = await self.get_embeddings_batch([text])
@@ -18,10 +38,7 @@ class EmbedderService:
         if not texts:
             return []
 
-        # Sanitize and truncate overly long snippets
         cleaned = [t[:8000].strip() or " " for t in texts]
-
-        # Batch in chunks of 50 to optimize network roundtrips
         batch_size = 50
         all_embeddings: List[List[float]] = []
 
@@ -40,10 +57,10 @@ class EmbedderService:
                     "input": batch
                 }
 
-                # Resilient retry mechanism
                 success = False
                 last_err = None
-                for attempt in range(3):
+                for attempt in range(self.max_attempts):
+                    retryable = True
                     try:
                         resp = await client.post(
                             f"{self.base_url}/embeddings",
@@ -55,20 +72,28 @@ class EmbedderService:
                             items = data.get("data", [])
                             items.sort(key=lambda x: x.get("index", 0))
                             batch_vectors = [item["embedding"] for item in items]
+                            if len(batch_vectors) != len(batch):
+                                raise RuntimeError(
+                                    f"Embedding count mismatch: expected {len(batch)}, got {len(batch_vectors)}"
+                                )
                             all_embeddings.extend(batch_vectors)
                             success = True
                             break
-                        else:
-                            last_err = f"OpenRouter embedding failed ({resp.status_code}): {resp.text}"
+                        last_err = f"OpenRouter embedding failed ({resp.status_code}): {resp.text}"
+                        retryable = resp.status_code in RETRYABLE_STATUS_CODES
                     except Exception as e:
                         last_err = str(e)
-                    
-                    if attempt < 2:
-                        await asyncio.sleep(1.0 * (attempt + 1))
+
+                    if not retryable:
+                        break
+                    if attempt < self.max_attempts - 1:
+                        delay = self.base_backoff_seconds * (2 ** attempt)
+                        await asyncio.sleep(delay)
 
                 if not success:
                     raise RuntimeError(f"Embedding service error: {last_err}")
 
         return all_embeddings
+
 
 embedder_service = EmbedderService()

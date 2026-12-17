@@ -1,15 +1,14 @@
-import re
 import io
+import re
 import time
 import zipfile
+from typing import Dict, Any, Optional, List, Tuple
 import httpx
-from typing import Dict, Any, Optional, List
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, func
-from app.db.models import Repository, CodeChunk
+from app.core.config import settings
 from app.services.chunker import CodeChunker
-from app.services.embedder import embedder_service
-from app.services.ingest import IGNORE_DIRS, IGNORE_EXTENSIONS, SUPPORTED_EXTENSIONS, hash_content
+from app.services.ingest import is_ignored_dir, is_supported_filename, index_file_entries
+
 
 class GitHubIngestService:
     def __init__(self):
@@ -30,12 +29,11 @@ class GitHubIngestService:
         branch: Optional[str] = None,
         token: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Download GitHub repository as in-memory zipball and index directly into PostgreSQL (zero disk writes)."""
+        """Download GitHub repository zipball into memory (zero disk writes) and index into PostgreSQL."""
         start_time = time.time()
         owner, repo_name = self.parse_repo_url(repo_url)
         full_repo_id = f"github.com/{owner}/{repo_name}"
 
-        # 1. Download zip stream from GitHub into RAM
         zip_url = f"https://api.github.com/repos/{owner}/{repo_name}/zipball/{branch or ''}"
         headers = {
             "User-Agent": "CodeRAG-Studio/2.5",
@@ -44,34 +42,38 @@ class GitHubIngestService:
         if token and token.strip():
             headers["Authorization"] = f"Bearer {token.strip()}"
 
+        max_bytes = settings.MAX_GITHUB_ZIP_BYTES
+        buffer = io.BytesIO()
+
         async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
-            resp = await client.get(zip_url, headers=headers)
-            if resp.status_code == 404:
-                raise ValueError(f"Repository '{owner}/{repo_name}' not found on GitHub. If private, please provide a Personal Access Token.")
-            elif resp.status_code in (401, 403):
-                raise ValueError(f"GitHub authentication error ({resp.status_code}): {resp.text}")
-            elif resp.status_code != 200:
-                raise ValueError(f"Failed to fetch repo from GitHub ({resp.status_code}): {resp.text[:200]}")
+            async with client.stream("GET", zip_url, headers=headers) as resp:
+                if resp.status_code == 404:
+                    raise ValueError(
+                        f"Repository '{owner}/{repo_name}' not found on GitHub. If private, please provide a Personal Access Token."
+                    )
+                if resp.status_code in (401, 403):
+                    body = (await resp.aread()).decode("utf-8", errors="ignore")
+                    raise ValueError(f"GitHub authentication error ({resp.status_code}): {body}")
+                if resp.status_code != 200:
+                    body = (await resp.aread()).decode("utf-8", errors="ignore")
+                    raise ValueError(f"Failed to fetch repo from GitHub ({resp.status_code}): {body[:200]}")
 
-            zip_bytes = resp.content
+                content_length = resp.headers.get("Content-Length")
+                if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+                    raise ValueError(f"Repository zipball exceeds {max_bytes // (1024 * 1024)} MB safety limit.")
 
-        # 2. Get or create Repository record in DB
-        res = await db.execute(select(Repository).where(Repository.path == full_repo_id))
-        repo = res.scalar_one_or_none()
-        if not repo:
-            repo = Repository(name=f"{owner}/{repo_name}", path=full_repo_id)
-            db.add(repo)
-            await db.commit()
-            await db.refresh(repo)
+                downloaded = 0
+                async for chunk in resp.aiter_bytes(chunk_size=65536):
+                    downloaded += len(chunk)
+                    if downloaded > max_bytes:
+                        raise ValueError(f"Repository zipball exceeds {max_bytes // (1024 * 1024)} MB safety limit.")
+                    buffer.write(chunk)
 
-        indexed_files = 0
-        skipped_files = 0
+        buffer.seek(0)
+        file_entries: List[Tuple[str, str, Dict[str, Any]]] = []
+        meta_template = {"github_repo": f"{owner}/{repo_name}", "branch": branch or "default"}
 
-        # Data structure: [(rel_path, content_hash, [RawChunk, ...])]
-        files_to_index = []
-
-        # 3. Read files in-memory from zip archive and chunk them
-        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        with zipfile.ZipFile(buffer) as zf:
             file_names = zf.namelist()
             if not file_names:
                 raise ValueError("Repository archive is empty.")
@@ -85,16 +87,15 @@ class GitHubIngestService:
                 rel_path = member.filename
                 if rel_path.startswith(prefix):
                     rel_path = rel_path[len(prefix):]
+                if not rel_path:
+                    continue
 
                 parts = rel_path.split("/")
-                if any(p in IGNORE_DIRS or p.startswith(".") for p in parts[:-1]):
+                if any(is_ignored_dir(p) for p in parts[:-1]):
                     continue
 
                 filename = parts[-1]
-                ext = "." + filename.split(".")[-1].lower() if "." in filename else ""
-                if ext in IGNORE_EXTENSIONS:
-                    continue
-                if ext not in SUPPORTED_EXTENSIONS and not filename.endswith("file"):
+                if not is_supported_filename(filename):
                     continue
 
                 try:
@@ -103,89 +104,20 @@ class GitHubIngestService:
                 except Exception:
                     continue
 
-                if not content.strip():
-                    continue
+                if content.strip():
+                    file_entries.append((rel_path, content, meta_template))
 
-                content_hash = hash_content(content)
+        result = await index_file_entries(
+            db=db,
+            chunker=self.chunker,
+            repo_name=f"{owner}/{repo_name}",
+            repo_unique_path=full_repo_id,
+            file_entries=file_entries,
+        )
+        result["repo_url"] = repo_url
+        result["mode"] = "in_memory_zipball (zero disk)"
+        result["duration_seconds"] = round(time.time() - start_time, 2)
+        return result
 
-                # Incremental check: is this file already indexed with identical hash?
-                existing = (await db.execute(
-                    select(CodeChunk.id)
-                    .where(CodeChunk.repo_id == repo.id, CodeChunk.file_path == rel_path, CodeChunk.content_hash == content_hash)
-                    .limit(1)
-                )).scalar_one_or_none()
-
-                if existing:
-                    skipped_files += 1
-                    continue
-
-                # Remove old chunks for this file
-                await db.execute(
-                    delete(CodeChunk).where(CodeChunk.repo_id == repo.id, CodeChunk.file_path == rel_path)
-                )
-
-                raw_chunks = self.chunker.chunk_file(rel_path, content)
-                if raw_chunks:
-                    files_to_index.append((rel_path, content_hash, raw_chunks))
-
-        # 4. Global High-Throughput Batch Embedding across all chunks
-        all_raw_chunks = []
-        for _, _, chunks in files_to_index:
-            all_raw_chunks.extend(chunks)
-
-        new_chunks_count = len(all_raw_chunks)
-
-        if all_raw_chunks:
-            all_texts = [c.content for c in all_raw_chunks]
-            # Embed all chunks in optimized batches of 50 via OpenRouter
-            all_embeddings = await embedder_service.get_embeddings_batch(all_texts)
-
-            # Insert chunks with embeddings into PostgreSQL
-            idx = 0
-            for rel_path, content_hash, chunks in files_to_index:
-                for c in chunks:
-                    emb = all_embeddings[idx]
-                    idx += 1
-                    chunk_row = CodeChunk(
-                        repo_id=repo.id,
-                        file_path=c.file_path,
-                        language=c.language,
-                        symbol_type=c.symbol_type,
-                        symbol_name=c.symbol_name,
-                        start_line=c.start_line,
-                        end_line=c.end_line,
-                        content=c.content,
-                        content_hash=content_hash,
-                        embedding=emb,
-                        token_count=c.token_count,
-                        meta_info={"github_repo": f"{owner}/{repo_name}", "branch": branch or "default"}
-                    )
-                    db.add(chunk_row)
-                indexed_files += 1
-
-            await db.commit()
-
-        # Update repository stats
-        total_chunks = (await db.execute(
-            select(func.count(CodeChunk.id)).where(CodeChunk.repo_id == repo.id)
-        )).scalar_one()
-
-        repo.file_count = indexed_files + skipped_files
-        repo.chunk_count = total_chunks
-        await db.commit()
-
-        elapsed = round(time.time() - start_time, 2)
-        return {
-            "repo_id": repo.id,
-            "repo_name": repo.name,
-            "repo_url": repo_url,
-            "mode": "in_memory_stream (zero disk)",
-            "indexed_files": indexed_files,
-            "skipped_files": skipped_files,
-            "total_files": repo.file_count,
-            "new_chunks": new_chunks_count,
-            "total_chunks": total_chunks,
-            "duration_seconds": elapsed
-        }
 
 github_ingest_service = GitHubIngestService()

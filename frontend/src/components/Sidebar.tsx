@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { Search, FileCode, FileText, Code2, Layers, Binary, PanelLeftClose } from 'lucide-react';
 import { FileItem } from '../types';
 
@@ -32,18 +32,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return files.filter((f) => f.file_path.toLowerCase().includes(q));
   }, [files, searchQuery]);
 
-  // Global ⌘K / Ctrl+K shortcut to focus search
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   // Resize drag handler
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -52,7 +40,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     document.body.style.userSelect = 'none';
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
-      // Clamp sidebar width between 200px and 620px
       const newWidth = Math.min(Math.max(moveEvent.clientX, 200), 620);
       onWidthChange(newWidth);
     };
@@ -90,7 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       style={{ width: `${width}px` }}
-      className="relative flex flex-col justify-between h-full bg-white border-r border-stone-200 shrink-0 z-20 shadow-xs transition-[width] duration-75 select-none"
+      className="relative flex flex-col justify-between h-full bg-white border-r border-stone-200 shrink-0 z-20 shadow-sm transition-[width] duration-75 select-none"
     >
       <div className="flex flex-col flex-1 overflow-hidden p-3.5 space-y-3">
         {/* Explorer Header with Collapse Button */}
@@ -117,10 +104,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter indexed files..."
-            className="w-full bg-[#faf8f5] text-[12px] text-stone-800 placeholder-stone-400 rounded-xl px-3 py-2 pl-8.5 border border-stone-200 focus:outline-none focus:bg-white focus:border-amber-500 focus:ring-4 focus:ring-amber-500/10 font-mono transition-all"
+            className="w-full bg-[#faf8f5] text-[12px] text-stone-800 placeholder-stone-400 rounded-xl px-3 py-2 pl-9 pr-11 border border-stone-200 focus:outline-none focus:bg-white focus:border-amber-500 focus:ring-4 focus:ring-amber-500/10 font-mono transition-all"
           />
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-stone-400 pointer-events-none" />
-          <span className="absolute right-2.5 top-2.5 font-mono text-[9px] text-stone-400 px-1 py-0.2 rounded bg-stone-200/60 border border-stone-300 pointer-events-none">
+          <span className="absolute right-2.5 top-2.5 font-mono text-[9px] text-stone-400 px-1 py-0.5 rounded bg-stone-200/60 border border-stone-300 pointer-events-none">
             ⌘K
           </span>
         </div>
@@ -128,7 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Files Section Header */}
         <div className="flex items-center justify-between px-1 text-[11px] font-mono text-stone-500 font-semibold">
           <span className="uppercase tracking-wider">Repository Files</span>
-          <span className="px-2 py-0.2 rounded-full bg-stone-100 text-stone-700 border border-stone-200 font-bold">
+          <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200 font-bold">
             {filteredFiles.length}
           </span>
         </div>
@@ -165,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex justify-between items-center text-stone-500">
             <span className="flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-amber-600" />
-              <span>Total AST Chunks:</span>
+              <span>Indexed Chunks:</span>
             </span>
             <span className="text-amber-700 font-bold text-[12px]">
               {totalChunks.toLocaleString()}
@@ -173,7 +160,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <div className="flex justify-between items-center text-stone-500 pt-1.5 border-t border-stone-100">
             <span>Retriever Ranker:</span>
-            <span className="text-stone-800 font-medium">Dense + BM25 RRF</span>
+            <span className="text-stone-800 font-medium">HNSW + FTS/BM25 RRF</span>
           </div>
         </div>
       </div>
